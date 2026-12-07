@@ -1707,33 +1707,26 @@ export function LaterPage() {
 
 // ------------------------------------------------------------------ 合言葉
 export function KeyGate() {
-  const [k, setK] = useState('');
   const [busy, setBusy] = useState(false);
   const err = useStore((s) => s.error);
   const [msg, setMsg] = useState('');
-  const go = async (e) => {
-    e.preventDefault();
-    if (!k.trim()) return;
+  // 合言葉は全アプリ共通の入力画面(aikotoba.js)で入れる
+  const go = async () => {
+    const k = await window.Aikotoba?.ask({ app: 'つづきから' });
+    if (!k) return;
     setBusy(true);
     setMsg('');
-    setKey(k.trim());
     const r = await load();
     setBusy(false);
-    if (r === 'bad') {
-      setKey('');
-      setMsg('合言葉がちがうようです');
-    } else if (r === 'error') {
-      setMsg(`つながりませんでした(${getState().error || '通信エラー'})。もう一度「はじめる」を押してください`);
-    }
+    if (r === 'bad') setMsg('合言葉を入れ直してください');
+    else if (r === 'error') setMsg(`つながりませんでした(${getState().error || '通信エラー'})。もう一度「はじめる」を押してください`);
   };
+  useEffect(() => { go(); }, []);
   return html`<div class="gate">
     <img src="icons/icon-192.png" alt="" class="gate-ic" />
     <h1>つづきから</h1>
-    <p>じぶんノート・就活アプリと同じ合言葉を入れてください。</p>
-    <form onSubmit=${go}>
-      <input class="field" type="password" autocomplete="current-password" placeholder="合言葉" value=${k} onInput=${(e) => setK(e.target.value)} />
-      <button class="btn" disabled=${busy}>${busy ? '確かめています…' : 'はじめる'}</button>
-    </form>
+    <p>どのアプリとも同じ合言葉を入れてください。</p>
+    <button class="btn" disabled=${busy} onClick=${go}>${busy ? '確かめています…' : 'はじめる'}</button>
     ${(msg || err) && html`<p class="err">${msg || err}</p>`}
   </div>`;
 }
