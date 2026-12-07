@@ -1,15 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- tsuzuki: 手描き線画(生成りの地に、ゆらいだ墨の線) -->
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#a7746a"/>
-      <stop offset="1" stop-color="#7b4f4a"/>
-    </linearGradient>
+    <filter id="wob" x="-10%" y="-10%" width="120%" height="120%">
+      <feTurbulence type="fractalNoise" baseFrequency=".012" numOctaves="2" seed="3"/>
+      <feDisplacementMap in="SourceGraphic" scale="16" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="wob2" x="-10%" y="-10%" width="120%" height="120%">
+      <feTurbulence type="fractalNoise" baseFrequency=".02" numOctaves="2" seed="11"/>
+      <feDisplacementMap in="SourceGraphic" scale="12" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
   </defs>
-  <rect width="1024" height="1024" fill="url(#bg)"/>
-  <!-- 主役: クリーム色の再生ボタン(角を丸めた三角) -->
-  <path d="M410 300 Q380 282 380 318 L380 642 Q380 678 410 660 L690 498 Q718 480 690 462 Z" fill="#f6ecdc" stroke="#f6ecdc" stroke-width="44" stroke-linejoin="round"/>
-  <!-- 下に「途中まで」の細い線 -->
-  <rect x="262" y="782" width="500" height="22" rx="11" fill="#f6ecdc" opacity="0.32"/>
-  <rect x="262" y="782" width="300" height="22" rx="11" fill="#f6ecdc"/>
-  <circle cx="562" cy="793" r="26" fill="#f6ecdc"/>
+  <rect width="1024" height="1024" fill="#faf7f1"/>
+  <g stroke-linecap="round" stroke-linejoin="round" transform="translate(512 512) scale(.86) translate(-512 -512)">
+    <g filter="url(#wob)"><g>
+      <g fill="#faf7f1" stroke="#7b706a" stroke-width="26"><rect x="232" y="290" width="560" height="420" rx="120"/></g>
+      <g fill="#faf7f1" stroke="#7b706a" stroke-width="26"><path d="M452 410 Q452 380 478 394 L620 478 Q644 500 620 522 L478 606 Q452 620 452 590 Z"/></g>
+      <g fill="none" stroke="#7b706a" stroke-width="20"><path d="M300 790H724"/></g>
+      <g fill="#faf7f1" stroke="#7b706a" stroke-width="26"><circle cx="470" cy="790" r="40"/></g>
+    </g></g>
+    <g filter="url(#wob2)" opacity=".35" style="mix-blend-mode:multiply"><g>
+      <g fill="#faf7f1" stroke="#7b706a" stroke-width="26"><rect x="232" y="290" width="560" height="420" rx="120"/></g>
+      <g fill="#faf7f1" stroke="#7b706a" stroke-width="26"><path d="M452 410 Q452 380 478 394 L620 478 Q644 500 620 522 L478 606 Q452 620 452 590 Z"/></g>
+      <g fill="none" stroke="#7b706a" stroke-width="20"><path d="M300 790H724"/></g>
+      <g fill="#faf7f1" stroke="#7b706a" stroke-width="26"><circle cx="470" cy="790" r="40"/></g>
+    </g></g>
+  </g>
 </svg>

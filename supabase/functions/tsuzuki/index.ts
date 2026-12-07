@@ -179,8 +179,8 @@ function harvest(root: Any) {
       for (const x of n) walk(x, depth + 1);
       return;
     }
-    if (n.videoRenderer || n.lockupViewModel || n.gridVideoRenderer || n.compactVideoRenderer) {
-      const h = n.lockupViewModel ? fromLockup(n.lockupViewModel) : fromVideoRenderer(n.videoRenderer || n.gridVideoRenderer || n.compactVideoRenderer);
+    if (n.videoRenderer || n.lockupViewModel || n.gridVideoRenderer || n.compactVideoRenderer || n.playlistVideoRenderer || n.playlistPanelVideoRenderer) {
+      const h = n.lockupViewModel ? fromLockup(n.lockupViewModel) : fromVideoRenderer(n.videoRenderer || n.gridVideoRenderer || n.compactVideoRenderer || n.playlistVideoRenderer || n.playlistPanelVideoRenderer);
       if (h && !seen.has(h.id)) {
         seen.add(h.id);
         videos.push(h);
@@ -288,6 +288,37 @@ async function channelPage(id: string, tab = 'videos', cont?: string) {
     shorts: h.shorts,
     cont: h.cont,
   };
+}
+
+// ------------------------------------------------------------------ 再生リスト(リンクから開いたとき、まとめてキューに入れる)
+// ふつうの再生リストは browse の VL…、ミックス(RD…)などは next(videoId + playlistId)から並びを取る
+async function playlist(list: string, v?: string, cont?: string) {
+  if (!/^[\w-]{10,64}$/.test(list)) throw new Error('再生リストの番号が正しくありません');
+  if (cont) {
+    const d = await yti('browse', { continuation: cont });
+    const h = harvest(d.onResponseReceivedActions);
+    return { title: '', videos: h.videos, cont: h.cont };
+  }
+  let title = '';
+  let videos: Hit[] = [];
+  let next = '';
+  if (!list.startsWith('RD')) {
+    try {
+      const d = await yti('browse', { browseId: 'VL' + list });
+      title = d.metadata?.playlistMetadataRenderer?.title || runs(d.header?.playlistHeaderRenderer?.title) ||
+        (JSON.stringify(d.header || {}).match(/"title":\{"content":"([^"]+)"/) || [])[1] || '';
+      const h = harvest(d.contents);
+      videos = h.videos;
+      next = h.cont;
+    } catch (_) { /* 下で next から取る */ }
+  }
+  if (!videos.length && v) {
+    const d = await yti('next', { videoId: v, playlistId: list });
+    const pl = d.contents?.twoColumnWatchNextResults?.playlist?.playlist || {};
+    title = title || runs(pl.title) || pl.title || '';
+    videos = harvest(pl.contents || []).videos;
+  }
+  return { title: String(title || ''), videos: videos.filter((x) => x.id && x.id.length === 11).slice(0, 200), cont: next };
 }
 
 // ------------------------------------------------------------------ コメント(読むだけ)
@@ -557,6 +588,8 @@ Deno.serve(async (req) => {
         return json(await comments(String(body.cont || '')));
       case 'suggest':
         return json(await suggest(String(body.q || '').slice(0, 100)));
+      case 'playlist':
+        return json(await playlist(String(body.list || ''), body.v ? String(body.v) : '', body.cont));
       case 'resolve':
         return json({ id: await resolveChannel(String(body.url || '')) });
       case 'sub':
