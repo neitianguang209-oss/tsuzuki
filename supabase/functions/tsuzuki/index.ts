@@ -379,9 +379,32 @@ async function resolveChannel(input: string): Promise<string> {
   let url = s;
   if (s.startsWith('@')) url = 'https://www.youtube.com/' + s;
   else if (!/^https?:\/\//.test(s)) url = 'https://www.youtube.com/@' + s.replace(/^@/, '');
-  const d = await yti('navigation/resolve_url', { url });
-  const b = d.endpoint?.browseEndpoint?.browseId;
-  if (b && b.startsWith('UC')) return b;
+  try {
+    const d = await yti('navigation/resolve_url', { url });
+    const b = d.endpoint?.browseEndpoint?.browseId || (JSON.stringify(d).match(/"browseId":"(UC[\w-]{22})"/) || [])[1];
+    if (b && b.startsWith('UC')) return b;
+  } catch (_) { /* 下の方法で */ }
+  // 予備1: チャンネルのページそのものから(@ハンドル・/c/・/user/)
+  if (!/[?&]v=|youtu\.be\/|\/shorts\//.test(url)) {
+    try {
+      const r = await fetch(url, { headers: { 'User-Agent': UA, 'Accept-Language': 'ja,en;q=0.8', Cookie: 'CONSENT=YES+1' }, signal: AbortSignal.timeout(8000) });
+      if (r.ok) {
+        const h = await r.text();
+        const id = (h.match(/"externalId":"(UC[\w-]{22})"/) || h.match(/<meta itemprop="identifier" content="(UC[\w-]{22})"/) || h.match(/"channelId":"(UC[\w-]{22})"/) || [])[1];
+        if (id) return id;
+      }
+    } catch (_) { /* 次 */ }
+    // 予備2: 検索で、ハンドルが同じチャンネル
+    const hd = (url.match(/\/(@[^/?#]+)/) || [])[1];
+    if (hd) {
+      try {
+        const sr = await search(decodeURIComponent(hd));
+        const want = decodeURIComponent(hd).toLowerCase();
+        const c = sr.channels.find((x) => (x.handle || '').toLowerCase() === want) || sr.channels[0];
+        if (c?.id) return c.id;
+      } catch (_) { /* 下へ */ }
+    }
+  }
   // 動画のURLなら、その動画のチャンネル
   const vid = url.match(/(?:v=|youtu\.be\/|shorts\/)([\w-]{11})/);
   if (vid) {

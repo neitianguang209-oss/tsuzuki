@@ -4,10 +4,48 @@ import { html, noteRoute, setThemeBlack, goBack, leaveWatch, nav } from './util.
 import { takeKeyFromUrl } from './api.js';
 import { useStore, load, getState, setState, refreshFeed } from './store.js';
 import { PlayerShell, setMode, getPs, close as closePlayer, STANDALONE } from './player.js';
-import { TopBar, BottomNav, Home, Subs, Channels, AddChannel, ChannelPage, Search, Watch, Me, Settings, HistoryPage, LaterPage, KeyGate, Sheet, ShortsPage } from './views.js';
+import { TopBar, BottomNav, Home, Subs, Channels, AddChannel, ChannelPage, Search, Watch, Me, Settings, HistoryPage, LaterPage, KeyGate, Sheet, ShortsPage, PlaylistPage, BringPage, LinkSheet, openLink } from './views.js';
+import { parseYouTube } from './link.js';
 
-window.TZ_VERSION = '1.6.1';
+window.TZ_VERSION = '1.7.0';
 takeKeyFromUrl();
+
+// ------------------------------------------------------------------ よそから届いたリンク
+// ?open=<YouTube のリンク>(ショートカット・ブックマーク・リンクの前に足す形。後ろはそのまま全部を1つのリンクとして読む)
+// ?url= / ?text= / ?title=(共有メニュー: Android の Chrome など) / ?v=&t= / ?q=(検索)
+const INCOMING = 'tz:incoming';
+function takeIncoming() {
+  const search = location.search;
+  if (!search || search.length < 2) return;
+  let raw = '';
+  const i = search.indexOf('open=');
+  if (i >= 0) {
+    raw = search.slice(i + 5);
+    try { raw = decodeURIComponent(raw); } catch (_) { /* そのまま */ }
+    // 「?open=」の後ろに ? を付けずに貼った形(…?open=https://youtu.be/xx?si=..)も、エンコードされた形も同じに読める
+  } else {
+    const sp = new URLSearchParams(search);
+    const v = sp.get('v');
+    if (v) raw = `https://youtu.be/${v}${sp.get('t') ? '?t=' + sp.get('t') : ''}`;
+    else raw = [sp.get('url'), sp.get('text'), sp.get('title')].filter(Boolean).join(' ');
+    if (!raw && sp.get('q')) raw = 'https://www.youtube.com/results?search_query=' + encodeURIComponent(sp.get('q'));
+  }
+  // 見た目のアドレスからは消す(開き直したときに、また同じ動画へ飛ばないように)
+  history.replaceState(null, '', location.pathname + location.hash);
+  if (!raw.trim()) return;
+  try { sessionStorage.setItem(INCOMING, raw); } catch (_) { window.__tzIncoming = raw; }
+}
+takeIncoming();
+function popIncoming() {
+  let raw = '';
+  try {
+    raw = sessionStorage.getItem(INCOMING) || '';
+    sessionStorage.removeItem(INCOMING);
+  } catch (_) { /* 保存できない環境 */ }
+  raw = raw || window.__tzIncoming || '';
+  window.__tzIncoming = '';
+  return raw;
+}
 
 function dec(x) {
   try {
@@ -32,6 +70,8 @@ function parse(hash) {
   if (a === 'me') return { name: 'me', tab: 'me' };
   if (a === 'history') return { name: 'history', tab: 'me', title: '履歴' };
   if (a === 'later') return { name: 'later', tab: 'me', title: 'あとで見る' };
+  if (a === 'pl' && b) return { name: 'playlist', tab: 'me', list: b };
+  if (a === 'bring') return { name: 'bring', tab: 'me', title: 'YouTube から持ってくる' };
   return { name: 'home', tab: 'home' };
 }
 
@@ -92,7 +132,7 @@ function PullRefresh() {
 // 一覧のスクロール位置を、画面ごとに覚えておく(動画から戻ったとき、同じところから)
 const scrollPos = {};
 try { history.scrollRestoration = 'manual'; } catch (_) { /* 何もしない */ }
-const LIST_ROUTES = ['home', 'subs', 'channels', 'channel', 'search', 'me', 'history', 'later'];
+const LIST_ROUTES = ['home', 'subs', 'channels', 'channel', 'search', 'me', 'history', 'later', 'playlist'];
 // 画面を移る瞬間(まだ前の画面のまま)に、前の画面の位置を覚える
 addEventListener('hashchange', (e) => {
   try {
@@ -237,9 +277,17 @@ function App() {
     case 'shorts': page = html`<${ShortsPage} key=${'shorts'} id=${route.id} />`; break;
     case 'history': page = html`<${HistoryPage} />`; break;
     case 'later': page = html`<${LaterPage} />`; break;
+    case 'playlist': page = html`<${PlaylistPage} key=${route.list} list=${route.list} />`; break;
+    case 'bring': page = html`<${BringPage} />`; break;
     default: page = html`<${Home} />`;
   }
-  const title = route.name === 'channel' ? routeTitle || 'チャンネル' : route.title;
+  const title = route.name === 'channel' ? routeTitle || 'チャンネル' : route.name === 'playlist' ? routeTitle || '再生リスト' : route.title;
+  // 届いたリンクは、合言葉が入っていればすぐ開く(入っていなければ、入れたあとで)
+  useEffect(() => {
+    if (needKey) return;
+    const raw = popIncoming();
+    if (raw) openLink(raw);
+  }, [needKey]);
   return html`<div class="app">
     ${!needKey && html`<${TopBar} route=${{ ...route, title }} />`}
     ${offline && !needKey && html`<div class="offline">オフラインです。前回の内容を表示しています</div>`}
@@ -248,10 +296,40 @@ function App() {
     <${PlayerShell} />
     ${!needKey && html`<${BottomNav} route=${route} />`}
     <${Sheet} />
+    ${!needKey && html`<${LinkSheet} />`}
     <${Toast} />
     <${EdgeBack} />
   </div>`;
 }
+
+// パソコン: 入力欄の外で貼り付け(Ctrl+V)したら、YouTube のリンクを開く。リンクをこの画面へドラッグしても開く
+const typingIn = (t) => {
+  const tag = (t?.tagName || '').toLowerCase();
+  return tag === 'input' || tag === 'textarea' || tag === 'select' || t?.isContentEditable;
+};
+addEventListener('paste', (e) => {
+  if (typingIn(e.target) || getState().needKey) return;
+  const t = e.clipboardData?.getData('text') || '';
+  if (t && parseYouTube(t)) {
+    e.preventDefault();
+    openLink(t);
+  }
+});
+addEventListener('dragover', (e) => {
+  if ([...(e.dataTransfer?.types || [])].some((x) => x === 'text/uri-list' || x === 'text/plain')) e.preventDefault();
+});
+addEventListener('drop', (e) => {
+  const t = e.dataTransfer?.getData('text/uri-list') || e.dataTransfer?.getData('text/plain') || '';
+  if (!t || getState().needKey) return;
+  e.preventDefault();
+  openLink(t);
+});
+// 「/」で検索(YouTube と同じ)
+addEventListener('keydown', (e) => {
+  if (e.key !== '/' || typingIn(e.target) || e.ctrlKey || e.metaKey || e.altKey || getState().needKey) return;
+  e.preventDefault();
+  location.hash = '#/s/';
+});
 
 createRoot(document.getElementById('root')).render(html`<${App} />`);
 

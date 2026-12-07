@@ -4,9 +4,10 @@ import {
   useStore, getState, setState, toast, setPref, load, refreshFeed, toggleLater, hideVideo, deleteHistory,
   subscribeChannel, subscribeByUrl, unsubscribeChannel, exportData, videoInfo, videoDetail, rememberDetail, rememberHits, chById,
 } from './store.js';
-import { fn, setKey } from './api.js';
+import { fn, setKey, getKey } from './api.js';
 import * as P from './player.js';
 import { useAffinity, useRankBasis, rankFeed, rankChannels, useDiscover, clearRankCache, dropRankCache } from './reco.js';
+import { parseYouTube, looksLikeLink } from './link.js';
 
 const Icon = P.Icon;
 // 下のタブの絵は、選んでいないときは線だけ・選んだときは塗りつぶし(YouTube アプリと同じ)
@@ -42,6 +43,8 @@ const I = {
   playlist: 'M3 10h11v2H3zm0-4h11v2H3zm0 8h7v2H3zm13-1v8l6-4z',
   download: 'M17 18v1H6v-1h11zm-.5-6.6-.7-.7-3.8 3.7V4h-1v10.4l-3.8-3.8-.7.7 5 5 5-4.9z',
   chev: 'M9.4 18 8 16.6l4.6-4.6L8 7.4 9.4 6l6 6z',
+  paste: 'M19 2h-4.18C14.4.84 13.3 0 12 0c-1.3 0-2.4.84-2.82 2H5c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-7 0c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zm7 18H5V4h2v3h10V4h2v16z',
+  link: 'M3.9 12a3.1 3.1 0 0 1 3.1-3.1h4V7H7a5 5 0 0 0 0 10h4v-1.9H7A3.1 3.1 0 0 1 3.9 12zM8 13h8v-2H8v2zm9-6h-4v1.9h4a3.1 3.1 0 0 1 0 6.2h-4V17h4a5 5 0 0 0 0-10z',
 };
 
 // ------------------------------------------------------------------ 共通の部品
@@ -77,6 +80,122 @@ export function play(id, queue) {
   nextQueue = queue || null;
   location.hash = `#/w/${id}`;
 }
+// ------------------------------------------------------------------ YouTube のリンクから開く(Chrome・Brave・YouTube アプリから持ってきたもの)
+// 戻り値: 開けたら true
+export async function openLink(text, { quiet = false } = {}) {
+  const r = parseYouTube(text);
+  if (!r) {
+    if (!quiet) toast('YouTube のリンクが見つかりませんでした');
+    return false;
+  }
+  if (r.kind === 'video') {
+    if (r.t > 0) P.seekWhenReady(r.id, r.t);
+    play(r.id);
+    if (r.t > 0) toast(`${fmtTime(r.t)} から再生します`, 1800);
+    return true;
+  }
+  if (r.kind === 'short') {
+    playShort(r.id);
+    return true;
+  }
+  if (r.kind === 'search') {
+    location.hash = `#/s/${encodeURIComponent(r.q)}`;
+    return true;
+  }
+  if (r.kind === 'playlist') {
+    if (r.v) {
+      // 動画はすぐ流し、再生リストの並びは読めたらキューにする
+      if (r.t > 0) P.seekWhenReady(r.v, r.t);
+      play(r.v);
+      loadPlaylist(r.list, r.v).then((d) => {
+        const ids = d.videos.filter((v) => !v.live).map((v) => v.id);
+        if (P.getPs().id === r.v && ids.length > 1) {
+          const at = ids.indexOf(r.v);
+          P.queueRestore(at >= 0 ? ids : [r.v, ...ids], []);
+          toast(`再生リスト「${d.title || ''}」の ${ids.length} 本をキューに入れました`);
+        }
+      }).catch(() => {});
+    } else location.hash = `#/pl/${encodeURIComponent(r.list)}`;
+    return true;
+  }
+  if (r.kind === 'channel') {
+    if (r.id) {
+      location.hash = `#/c/${r.id}`;
+      return true;
+    }
+    toast('チャンネルを探しています…', 1500);
+    try {
+      const d = await fn('resolve', { url: r.handle || r.url });
+      if (d?.id) {
+        location.hash = `#/c/${d.id}`;
+        return true;
+      }
+    } catch (e) {
+      toast(`チャンネルが見つかりませんでした(${e.message})`);
+    }
+    return false;
+  }
+  return false;
+}
+// クリップボードのリンクを開く。読めないとき(許可されなかった等)は、貼りつける欄を出す
+export async function openFromClipboard() {
+  try {
+    const t = await navigator.clipboard.readText();
+    if (t && parseYouTube(t)) {
+      await openLink(t);
+      return;
+    }
+    openLinkSheet(t && t.trim() ? 'コピーしてあるのは YouTube のリンクではないようです。ここに貼ってください' : '');
+  } catch (_) {
+    openLinkSheet('');
+  }
+}
+let linkSheetSet = null;
+export function openLinkSheet(msg = '') {
+  linkSheetSet?.({ msg });
+}
+// リンクを貼る欄(クリップボードを読めないとき・自分で貼りたいとき)。貼った瞬間に開く
+export function LinkSheet() {
+  const [st, setSt] = useState(null);
+  const [v, setV] = useState('');
+  const ref = useRef(null);
+  linkSheetSet = (s) => { setSt(s); setV(''); };
+  useEffect(() => {
+    if (st) setTimeout(() => ref.current?.focus(), 60);
+  }, [st]);
+  if (!st) return null;
+  const done = () => setSt(null);
+  const go = async (text) => {
+    if (await openLink(text, { quiet: true })) done();
+    else setSt({ msg: 'YouTube のリンクが見つかりませんでした。もう一度貼ってください' });
+  };
+  return html`<div class="sheet-bg" onClick=${done}>
+    <div class="sheet link-sheet" onClick=${(e) => e.stopPropagation()}>
+      <div class="sheet-grip"></div>
+      <h2 class="ls-h">YouTube のリンクを開く</h2>
+      <p class="note">Chrome・Brave・YouTube アプリの「共有」→「コピー」で取ったリンクを、下の欄に貼ってください(貼るとすぐ開きます)。</p>
+      <form onSubmit=${(e) => { e.preventDefault(); go(v); }}>
+        <input ref=${ref} class="field" type="url" inputmode="url" enterkeyhint="go" autocomplete="off" placeholder="https://youtu.be/…" value=${v}
+          onInput=${(e) => setV(e.target.value)}
+          onPaste=${(e) => { const t = e.clipboardData?.getData('text'); if (t && parseYouTube(t)) { e.preventDefault(); setV(t); go(t); } }} />
+        <button class="btn" disabled=${!v.trim()}>開く</button>
+      </form>
+      ${st.msg && html`<p class="err">${st.msg}</p>`}
+      <a class="link ls-howto" href="#/bring" onClick=${done}>もっと手早く持ってくる方法(共有メニュー・ブックマーク)</a>
+    </div>
+  </div>`;
+}
+const plCache = new Map();
+export function loadPlaylist(list, v = '') {
+  if (plCache.has(list)) return Promise.resolve(plCache.get(list));
+  return fn('playlist', { list, v }).then((d) => {
+    rememberHits(d.videos || []);
+    const r = { title: d.title || '', videos: d.videos || [], cont: d.cont || '' };
+    plCache.set(list, r);
+    return r;
+  });
+}
+
 // ショートは縦にめくる画面で流す。list はその並び(無ければ登録チャンネルのショート)
 let nextShorts = null;
 export function playShort(id, list) {
@@ -275,7 +394,8 @@ export function TopBar({ route }) {
     <a class="logo" href="#/" onClick=${() => scrollTo(0, 0)}><img src="icons/icon-192.png" alt="" /><span>つづきから</span></a>
     <span class="sp"></span>
     ${refreshing && html`<span class="top-spin" aria-label="取り込み中"></span>`}
-    <button class="ib" aria-label="検索" onClick=${() => (location.hash = '#/s/')}><${Icon} d=${I.search} /></button>
+    <button class="ib" aria-label="コピーした YouTube のリンクを開く" title="コピーした YouTube のリンクを開く(Ctrl+V でも)" onClick=${openFromClipboard}><${Icon} d=${I.paste} /></button>
+    <button class="ib" aria-label="検索" title="検索( / キー)" onClick=${() => (location.hash = '#/s/')}><${Icon} d=${I.search} /></button>
     ${route.name === 'me' && html`<button class="ib" aria-label="設定" onClick=${() => (location.hash = '#/settings')}><${Icon} d=${I.gear} /></button>`}
   </header>`;
 }
@@ -401,6 +521,7 @@ export function Home() {
     <${Chips} value=${chip} onChange=${(c) => { if (c !== chip) dropRankCache(c + ':' + gen); setChip(c); }} items=${[['all', 'すべて'], ['new', '新着'], ['music', '音楽'], ['continue', '続きから']]} />
     ${chip === 'music' && html`<${MusicView} feed=${long} />`}
     ${chip === 'all' && html`
+      <${ResumeHero} items=${cont} />
       ${morning.length > 0 && html`<${MorningBox} items=${morning} left=${morningLeft} end=${end} />`}
       ${cont.length > 0 && html`<${Shelf} title="続きから見る">${cont.map((v) => html`<${VideoCard} key=${v.id} v=${v} variant="shelf" queue=${cont.map((x) => x.id)} />`)}</${Shelf}>`}
     `}
@@ -409,6 +530,25 @@ export function Home() {
       : html`<div class="grid"><${Paged} items=${items} resetKey=${chip} memKey="home" render=${(v) =>
           v.kind === 'shorts' ? html`<div class="grid-full" key="__shorts"><${ShortsShelf} items=${shorts} /></div>` : html`<${VideoCard} key=${v.id} v=${v} queue=${ids} />`} /></div>`}
   </div>`;
+}
+
+// 「前回の続き」: アプリを開いて1回押すだけで、最後に見ていた動画を止めた所から(何も流していないときだけ出す)
+function ResumeHero({ items }) {
+  const playing = P.usePlayer((p) => p.id);
+  const progress = useStore((s) => s.progress);
+  const v = items[0];
+  if (!v || playing) return null;
+  const p = progress[v.id] || {};
+  const pct = p.dur ? Math.min(100, (p.pos / p.dur) * 100) : 0;
+  return html`<button class="resume" onClick=${() => play(v.id, items.map((x) => x.id))}>
+    <div class="resume-th"><img src=${thumb(v.id, 'mqdefault')} alt="" /><div class="th-bar"><i style=${{ width: pct + '%' }}></i></div></div>
+    <div class="resume-b">
+      <span class="resume-l">前回の続き ・ ${fmtTime(p.pos)}${p.dur ? ` / ${fmtTime(p.dur)}` : ''}</span>
+      <span class="resume-t">${v.title || '前回の動画'}</span>
+      <span class="resume-c">${v.cht || ''}</span>
+    </div>
+    <span class="resume-play"><${Icon} d=${P.IC.play} size=${28} /></span>
+  </button>`;
 }
 
 // ------------------------------------------------------------------ 音楽
@@ -907,6 +1047,12 @@ export function Search({ q: q0 }) {
   const go = (s) => {
     s = (s || '').trim();
     if (!s) return;
+    // YouTube のリンク・@ハンドルを入れたら、検索ではなくそのまま開く
+    if (looksLikeLink(s)) {
+      inputRef.current?.blur();
+      openLink(s);
+      return;
+    }
     const h = [s, ...hist.filter((x) => x !== s)].slice(0, 30);
     setHist(h);
     lsSetJson(SEARCHES, h);
@@ -949,20 +1095,28 @@ export function Search({ q: q0 }) {
   const shorts = shortHits(data?.shorts);
   const ids = vids.filter((v) => !v.live).map((v) => v.id);
   const items = shorts.length ? [...vids.slice(0, 2), { kind: 'shorts', id: '__shorts' }, ...vids.slice(2)] : vids;
+  const linkHit = typing ? parseYouTube(q) : null;
   const histRows = typing ? hist.filter((h) => !q.trim() || h.includes(q.trim())).slice(0, q.trim() ? 3 : 15) : [];
   const sugRows = sug.filter((s) => !histRows.includes(s));
   return html`<div class="page">
     <form class="top search-top" onSubmit=${submit}>
       <button type="button" class="ib" aria-label="戻る" onClick=${goBack}><${Icon} d=${I.back} /></button>
       <div class="search-box">
-        <input ref=${inputRef} class="field search-field" type="search" enterkeyhint="search" autocomplete="off" placeholder="YouTube を検索"
-          value=${q} onInput=${(e) => { setQ(e.target.value); setTyping(true); }} onFocus=${() => setTyping(true)} />
+        <input ref=${inputRef} class="field search-field" type="search" enterkeyhint="search" autocomplete="off" placeholder="検索 / YouTube のリンクを貼る"
+          value=${q} onInput=${(e) => { setQ(e.target.value); setTyping(true); }} onFocus=${() => setTyping(true)}
+          onPaste=${(e) => { const t = e.clipboardData?.getData('text'); if (t && looksLikeLink(t)) { e.preventDefault(); e.currentTarget.blur(); openLink(t); } }} />
         ${q && html`<button type="button" class="ib sm search-clear" aria-label="消す" onClick=${() => { setQ(''); setTyping(true); inputRef.current?.focus(); }}><${Icon} d=${P.IC.close} size=${20} /></button>`}
       </div>
       <button class="ib" aria-label="検索"><${Icon} d=${I.search} /></button>
     </form>
     ${typing
       ? html`<div class="hist">
+          ${linkHit && html`<div class="hist-row link-hit">
+            <a href="#" onClick=${(e) => { e.preventDefault(); inputRef.current?.blur(); openLink(q); }}><${Icon} d=${I.link} size=${22} /><span>${{ video: linkHit.bare ? `動画ID「${q.trim()}」を開く` : 'この動画を開く', short: 'このショートを開く', channel: 'このチャンネルを開く', playlist: 'この再生リストを開く', search: `「${linkHit.q}」で検索` }[linkHit.kind]}</span></a>
+          </div>`}
+          ${!q.trim() && html`<div class="hist-row link-hit">
+            <a href="#" onClick=${(e) => { e.preventDefault(); openFromClipboard(); }}><${Icon} d=${I.paste} size=${22} /><span>コピーした YouTube のリンクを開く</span></a>
+          </div>`}
           ${histRows.map((h) => html`<div key=${'h' + h} class="hist-row">
             <a href=${`#/s/${encodeURIComponent(h)}`} onClick=${(e) => { e.preventDefault(); go(h); }}><${Icon} d=${I.history} size=${22} /><span>${h}</span></a>
             <button class="ib sm" aria-label="入力欄に入れる" onClick=${() => { setQ(h); inputRef.current?.focus(); }}><${Icon} d=${I.fill} size=${20} /></button>
@@ -1284,7 +1438,7 @@ export function Watch({ id }) {
       </div>
       ${detail?.channel?.collab && html`<p class="note">${detail.channel.collab}</p>`}
       <div class="pn-desc">${desc ? splitDesc(desc).map((part, i) =>
-        part.t === 'url' ? html`<a key=${i} href=${part.v} target="_blank" rel="noopener">${part.v}</a>`
+        part.t === 'url' ? html`<a key=${i} href=${part.v} target="_blank" rel="noopener" onClick=${(e) => { if (looksLikeLink(part.v)) { e.preventDefault(); setPanel(null); openLink(part.v); } }}>${part.v}</a>`
         : part.t === 'time' ? html`<a key=${i} class="ts" onClick=${() => { P.seekTo(part.sec); setPanel(null); }}>${part.v}</a>`
         : html`<span key=${i}>${part.v}</span>`) : err ? '' : '説明を読み込み中…'}</div>
       <a class="w-ch pn-ch" href=${ch.id ? `#/c/${ch.id}` : null}>
@@ -1351,6 +1505,7 @@ export function Me() {
       <a class="li" href="#/channels"><${Icon} d=${I.subsO} /><span>登録チャンネル</span><span class="sp"></span><span class="dim">${nch}</span></a>
     </div>
     <div class="me-list">
+      <a class="li" href="#/bring"><${Icon} d=${I.link} /><span>YouTube・Chrome・Brave から持ってくる</span></a>
       <a class="li" href="#/settings"><${Icon} d=${I.gear} /><span>設定</span></a>
     </div>
   </div>`;
@@ -1359,6 +1514,11 @@ export function Me() {
 export function Settings() {
   const prefs = useStore((s) => s.prefs);
   return html`<div class="page">
+    <h2 class="sec-h">YouTube から持ってくる</h2>
+    <div class="list-box">
+      <a class="li" href="#/bring"><${Icon} d=${I.link} /><span>Chrome・Brave・YouTube アプリの動画をここで開く方法</span><span class="sp"></span><${Icon} d=${I.chev} size=${18} /></a>
+      <button class="li" onClick=${openFromClipboard}><${Icon} d=${I.paste} /><span>コピーしたリンクを開く</span></button>
+    </div>
     <h2 class="sec-h">再生</h2>
     <div class="list-box">
       <label class="li"><span>見終わったら次の動画を自動で再生</span><span class="sp"></span><span class="switch"><input type="checkbox" checked=${prefs.autoNext} onChange=${(e) => setPref('autoNext', e.target.checked)} /><i></i></span></label>
@@ -1558,5 +1718,126 @@ export function KeyGate() {
       <button class="btn" disabled=${busy}>${busy ? '確かめています…' : 'はじめる'}</button>
     </form>
     ${(msg || err) && html`<p class="err">${msg || err}</p>`}
+  </div>`;
+}
+
+// ------------------------------------------------------------------ 再生リスト(リンクから開いたとき)
+export function PlaylistPage({ list }) {
+  const [d, setD] = useState(null);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    let off = false;
+    setD(null);
+    setErr('');
+    loadPlaylist(list).then((r) => { if (!off) { setD(r); setState({ routeTitle: r.title || '再生リスト' }); } }).catch((e) => !off && setErr(e.message));
+    return () => { off = true; };
+  }, [list]);
+  const vids = (d?.videos || []).map(fromHit);
+  const ids = vids.filter((v) => !v.live).map((v) => v.id);
+  const shuffle = () => {
+    const a = ids.slice();
+    for (let k = a.length - 1; k > 0; k--) { const r = Math.floor(Math.random() * (k + 1)); [a[k], a[r]] = [a[r], a[k]]; }
+    a[0] && play(a[0], a);
+  };
+  if (err) return html`<${Empty}><p>${err}</p><a class="btn" href=${`https://www.youtube.com/playlist?list=${encodeURIComponent(list)}`} target="_blank" rel="noopener">YouTube で開く</a></${Empty}>`;
+  if (!d) return html`<div class="loading"><span class="spinner"></span></div>`;
+  return html`<div class="page">
+    <div class="pl-head">
+      <div class="pl-head-th">${vids[0] && html`<img src=${thumb(vids[0].id, 'hqdefault')} alt="" />`}</div>
+      <h1>${d.title || '再生リスト'}</h1>
+      <p class="note">${vids.length} 本の動画</p>
+      <div class="row pl-btns">
+        <button class="btn light" onClick=${() => ids[0] && play(ids[0], ids)}><${Icon} d=${P.IC.play} size=${20} />すべて再生</button>
+        <button class="btn ghost" onClick=${shuffle}><${Icon} d=${P.IC.shuffle} size=${20} />シャッフル</button>
+      </div>
+    </div>
+    ${vids.length === 0 && html`<${Empty}>動画が見つかりませんでした</${Empty}>`}
+    ${vids.map((v) => html`<${VideoCard} key=${v.id} v=${v} variant="row" queue=${ids} />`)}
+  </div>`;
+}
+
+// ------------------------------------------------------------------ YouTube から持ってくる(Chrome・Brave・YouTube アプリ → このアプリ)
+const APP_URL = 'https://neitianguang209-oss.github.io/tsuzuki/';
+function copyText(text, msg) {
+  const ok = () => toast(msg || 'コピーしました');
+  try {
+    if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text).then(ok, () => prompt('このままコピーしてください', text));
+  } catch (_) { /* 下へ */ }
+  prompt('このままコピーしてください', text);
+  return Promise.resolve();
+}
+// YouTube のページで押すと、見ていた位置ごと「つづきから」へ移るブックマーク(YouTube の動画は止めてから移る)
+export const BOOKMARKLET = "javascript:(()=>{try{var v=document.querySelector('video');var t=v&&!isNaN(v.currentTime)?Math.floor(v.currentTime):0;if(v)v.pause();var u=location.href.replace(/([?&])t=[^&]*/,'$1');location.href='" + APP_URL + "?open='+encodeURIComponent(u+(t>5?(u.indexOf('?')<0?'?':'&')+'t='+t:''))}catch(e){location.href='" + APP_URL + "?open='+encodeURIComponent(location.href)}})()";
+
+export function BringPage() {
+  const [brave, setBrave] = useState(false);
+  useEffect(() => {
+    try { navigator.brave?.isBrave?.().then((b) => setBrave(!!b)).catch(() => {}); } catch (_) { /* 何もしない */ }
+  }, []);
+  const host = APP_URL.replace(/^https:\/\//, '');
+  const chromeUrl = 'googlechromes://' + host + '?open=';
+  const braveUrl = 'brave://open-url?url=' + encodeURIComponent(APP_URL + '?open=');
+  const plainUrl = APP_URL + '?open=';
+  const keyLink = () => {
+    const k = getKey();
+    if (!k) return toast('この端末には合言葉が入っていません');
+    if (!confirm('合言葉入りのリンクをコピーします。自分の端末・ブラウザで開くためだけに使い、人には送らないでください。')) return;
+    copyText(APP_URL + '#k=' + encodeURIComponent(k), 'コピーしました。Brave などのアドレス欄に貼って開くと、合言葉を打たずに使えます');
+  };
+  return html`<div class="page bring">
+    <p class="bring-lead">Chrome・Brave・YouTube アプリで見つけた動画を、このアプリで「続きから・字幕なし」で見るための入り口です。いちばん楽なものを1つ用意すれば十分です。</p>
+
+    <section class="bring-card">
+      <h2><span class="bring-n">1</span>コピーして、右上の <${Icon} d=${I.paste} size=${18} /> を押す(準備いらず)</h2>
+      <p>YouTube(アプリ・Chrome・Brave)で動画の「共有」→「コピー」。このアプリのホームの右上にある <${Icon} d=${I.paste} size=${16} /> を押すと、その動画がすぐ開きます(iPhone では「ペースト」の吹き出しをもう1回押します)。</p>
+      <p class="note">パソコンなら、アプリを開いたまま Ctrl+V(貼り付け)でも開きます。YouTube のタブからリンクをこの画面へドラッグしても開きます。</p>
+      <button class="btn sm" onClick=${openFromClipboard}><${Icon} d=${I.paste} size=${18} />いまコピーしてあるリンクを開く</button>
+    </section>
+
+    <section class="bring-card">
+      <h2><span class="bring-n">2</span>共有メニューに「つづきからで見る」を出す(iPhone・おすすめ)</h2>
+      <p>一度作れば、YouTube アプリや Chrome の「共有」→「つづきからで見る」の1回で開きます。</p>
+      <ol>
+        <li>iPhone の「ショートカット」アプリ → 右上の <b>＋</b></li>
+        <li>下の検索で「URLを開く」を追加</li>
+        <li>下のボタンでコピーしたものを、「URL」のところに貼る</li>
+        <li>貼った文字のすぐ後ろをタップ → キーボードの上の「ショートカットの入力」を選ぶ(<b>…?open=ショートカットの入力</b> の形にする)</li>
+        <li>上の名前を「つづきからで見る」に。右上の ⓘ →「共有シートに表示」をオン</li>
+      </ol>
+      <div class="row wrap">
+        <button class="btn sm" onClick=${() => copyText(chromeUrl, 'コピーしました。「URLを開く」に貼ってください')}>Chrome で開く用をコピー</button>
+        <button class="btn sm ghost" onClick=${() => copyText(braveUrl, 'コピーしました。「URLを開く」に貼ってください')}>Brave で開く用をコピー</button>
+      </div>
+      <p class="note">Chrome 用はいつも Chrome で、Brave 用はいつも Brave で開きます(Brave は広告ブロックと画面を消しての再生が効きます)。Brave 用は、リンクに付いた再生位置(t=)が落ちることがあります。止めた位置は、どのブラウザで開いても自動で続きから流れます(スマホとパソコンで共有)。</p>
+    </section>
+
+    <section class="bring-card">
+      <h2><span class="bring-n">3</span>ブックマーク「つづきで見る」(パソコン・iPhone の Chrome / Brave)</h2>
+      <p>YouTube のページを見ている途中で押すと、YouTube の動画を止めて、<b>その位置から</b>このアプリで流し直します。</p>
+      <ol>
+        <li>下のボタンで中身をコピー</li>
+        <li>どこかのページをブックマークに追加し、名前を「つづきで見る」、URL をコピーしたものに書き換えて保存</li>
+        <li>使うとき: パソコンはブックマークバーから押す。iPhone はアドレス欄に「つづきで」と打ち、出てきたブックマークの候補を押す</li>
+      </ol>
+      <div class="row wrap">
+        <button class="btn sm" onClick=${() => copyText(BOOKMARKLET, 'コピーしました。ブックマークの URL に貼ってください')}>ブックマークの中身をコピー</button>
+        <a class="btn sm ghost bookmarklet" href=${BOOKMARKLET} onClick=${(e) => { e.preventDefault(); toast('パソコンなら、このボタンをブックマークバーへドラッグすると登録できます'); }}>つづきで見る</a>
+      </div>
+      <p class="note">パソコンは、右の「つづきで見る」をブックマークバーへドラッグするだけでも登録できます。</p>
+    </section>
+
+    <section class="bring-card">
+      <h2><span class="bring-n">4</span>リンクの前に1語足す(何も準備しないとき)</h2>
+      <p>アドレス欄で、YouTube のリンクの前に下の文字を足して開いても、このアプリで開きます。</p>
+      <code class="bring-code">${plainUrl}</code>
+      <button class="btn sm ghost" onClick=${() => copyText(plainUrl)}>コピー</button>
+    </section>
+
+    <section class="bring-card">
+      <h2><span class="bring-n">5</span>Brave(別のブラウザ)でも同じように使う</h2>
+      <p>ブラウザごとに保存場所が別なので、最初の1回だけ合言葉が要ります。下のボタンでコピーしたリンクを ${brave ? 'ほかのブラウザ' : 'Brave'} のアドレス欄に貼って開けば、打たずに入れます。止めた位置・履歴・登録チャンネルはそのまま引き継がれます。</p>
+      <button class="btn sm ghost" onClick=${keyLink}>合言葉入りのリンクをコピー(自分用)</button>
+      <p class="note">Brave では、設定 →「メディア」の「バックグラウンド再生」をオンにすると、画面を消しても音が続きます。</p>
+    </section>
   </div>`;
 }

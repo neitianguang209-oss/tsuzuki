@@ -87,10 +87,16 @@ function loadApi() {
     const s = document.createElement('script');
     s.src = 'https://www.youtube.com/iframe_api';
     s.async = true;
-    s.onerror = () => {
+    const fail = () => {
       apiPromise = null;
-      reject(new Error('YouTube のプレーヤーを読み込めませんでした'));
+      s.remove();
+      reject(new Error('YouTube のプレーヤーを読み込めませんでした(通信が遅いか、広告ブロックの設定で止められています)'));
     };
+    s.onerror = fail;
+    // 15秒たっても来ないとき(Brave のシールドが強すぎる・電波が弱い)は、あきらめて「もう一度」を出す
+    const to = setTimeout(() => { if (!window.YT?.Player) fail(); }, 15000);
+    const ok = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => { clearTimeout(to); ok(); };
     document.head.appendChild(s);
   });
   return apiPromise;
@@ -507,6 +513,28 @@ export function close() {
   try { player?.stopVideo(); } catch (_) { /* 何もしない */ }
   if (ps.fs) exitFs();
   setPs({ id: '', mode: 'none', st: -1, time: 0, dur: 0, error: '', upNext: null });
+}
+
+// 再生できなかったとき「もう一度」: プレーヤーを作り直して、今の位置から読み込み直す
+export function retry() {
+  const id = ps.id;
+  if (!id) return;
+  const at = Math.max(ps.time || 0, resumePoint(id));
+  try { player?.destroy(); } catch (_) { /* 何もしない */ }
+  player = null;
+  creating = null;
+  if (hostEl) hostEl.innerHTML = '';
+  noEmbed.delete(id);
+  lsSetJson(NOEMB, [...noEmbed]);
+  setPs({ error: '', ready: false, st: -1, upNext: null, autoPass: false });
+  want = { id, start: at };
+  create();
+}
+export function toggleMute() {
+  if (!player) return;
+  try {
+    if (player.isMuted()) { player.unMute(); toast('音を出しました', 1200); } else { player.mute(); toast('消音にしました', 1200); }
+  } catch (_) { /* 何もしない */ }
 }
 
 export function togglePlay() {
@@ -1000,6 +1028,13 @@ addEventListener('keydown', (e) => {
   else if (k === 'Escape' && ps.fs) exitFs();
   else if (k === '>' ) setRate(Math.min(2, (ps.rate || 1) + 0.25));
   else if (k === '<') setRate(Math.max(0.5, (ps.rate || 1) - 0.25));
+  else if (k === 'm') toggleMute();
+  else if ((k === 'N' || k === 'n') && ps.mode !== 'short') { if (nextCandidate()) playNext(); }
+  else if ((k === 'P' || k === 'p') && ps.mode !== 'short') { if (hasPrev()) playPrev(); }
+  else if (/^[0-9]$/.test(k) && ps.dur && !ps.live) seekTo((ps.dur * Number(k)) / 10);
+  else if (k === 'Home') seekTo(0);
+  else if (k === 'End' && ps.dur && !ps.live) seekTo(ps.dur - 3);
+  else if (k === 'i' && ps.mode === 'full' && !ps.fs) leaveWatch();
   else return;
   e.preventDefault();
 });
@@ -1350,7 +1385,8 @@ function Controls() {
       <p>${err}</p>
       ${upNext && html`<p class="pc-err-next">まもなく次の動画へ進みます</p>`}
       <div class="row">
-        <a class="btn" href=${watchUrl(id, resumePoint(id))} target="_blank" rel="noopener" onClick=${cancelNext}>YouTubeで開く</a>
+        <button class="btn" onClick=${() => { cancelNext(); retry(); }}>もう一度</button>
+        <a class="btn ghost" href=${watchUrl(id, Math.max(getPs().time || 0, resumePoint(id)))} target="_blank" rel="noopener" onClick=${cancelNext}>YouTubeで開く</a>
         ${upNext ? html`<button class="btn ghost" onClick=${cancelNext}>キャンセル</button>` : hasNext && html`<button class="btn ghost" onClick=${() => playNext()}>次の動画へ</button>`}
       </div>
     </div>`}
