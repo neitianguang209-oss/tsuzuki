@@ -1,5 +1,5 @@
 // 動画プレーヤー: YouTube 公式の埋め込み(iframe API)を1つだけ作り、画面を移っても使い回す(小さい再生窓になる)。
-// 広告や動画そのものには手を加えない。こちらが行うのは、操作ボタン・続きからの再開・字幕を出さない設定だけ。
+// 広告や動画そのものには手を加えない。こちらが行うのは、操作ボタン・続きからの再開・字幕の切りかえだけ。
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { html, fmtTime, watchUrl, clsx, leaveWatch, lsSetJson, lsGetJson, setThemeBlack, parseChapters } from './util.js';
 import { fn } from './api.js';
@@ -37,6 +37,8 @@ let ps = {
   contentStarted: false, // 本編が流れ始めた(広告が終わった)。「広告をスキップ」を消す合図
   adOver: false, // 読み込みから60秒たった(「広告をスキップ」を出さない)
   chapIdx: -1, // いまのチャプター(曲目)の番号
+  ccTracks: null, // この動画の字幕の一覧 [{ code, name, auto }](null = まだ調べていない)
+  ccNow: '', // いま出している字幕の名前
 };
 
 // iPhone・iPad か / ホーム画面のアイコンから開いているか
@@ -151,6 +153,63 @@ function noCaptions() {
   try { player.setOption('captions', 'track', {}); } catch (_) { /* 同上 */ }
 }
 
+// 字幕: prefs.cc = ''(オフ)か言語('ja' 'en' など)。prefs.ccLast = 最後に使った言語(CC ボタンでオン/オフ)
+export const LANG_NAME = { ja: '日本語', en: '英語', ko: '韓国語', 'zh-Hans': '中国語(簡体)', 'zh-Hant': '中国語(繁体)', es: 'スペイン語', fr: 'フランス語' };
+const ccPref = () => appState().prefs.cc || '';
+let ccTimer = 0;
+function applyCaptions() {
+  if (!player) return;
+  clearTimeout(ccTimer);
+  const want = ccPref();
+  if (!want) {
+    noCaptions();
+    setPs({ ccNow: '' });
+    return;
+  }
+  try { player.loadModule('captions'); } catch (_) { /* 古いAPI */ }
+  const vid = ps.id;
+  let n = 0;
+  // 字幕の一覧は、字幕の仕組みが読み込まれてから届くので、少し待ちながら何回か見る
+  const pick = () => {
+    if (!player || ps.id !== vid || ccPref() !== want) return;
+    let list = [];
+    try { list = player.getOption('captions', 'tracklist') || []; } catch (_) { /* まだ */ }
+    if (!list.length) {
+      if (++n < 16) ccTimer = setTimeout(pick, 500);
+      else setPs({ ccTracks: [], ccNow: 'この動画には字幕がありません' });
+      return;
+    }
+    const exact = list.find((t) => t.languageCode === want && t.kind !== 'asr') || list.find((t) => t.languageCode === want) ||
+      list.find((t) => (t.languageCode || '').split('-')[0] === want.split('-')[0]);
+    // その言語の字幕が無い動画は、ほかの字幕から自動翻訳して出す
+    const human = list.filter((t) => t.kind !== 'asr');
+    const base = human.find((t) => /^en/.test(t.languageCode)) || human.find((t) => /^ja/.test(t.languageCode)) || human[0] || list[0];
+    const track = exact || { ...base, translationLanguage: { languageCode: want, languageName: LANG_NAME[want] || want } };
+    try { player.setOption('captions', 'track', track); } catch (_) { /* 何もしない */ }
+    try { player.setOption('captions', 'fontSize', Number(appState().prefs.ccSize) || 0); } catch (_) { /* 何もしない */ }
+    const name = (t) => t.displayName || t.languageName || LANG_NAME[t.languageCode] || t.languageCode;
+    setPs({
+      ccTracks: list.map((t) => ({ code: t.languageCode, name: name(t), auto: t.kind === 'asr' })),
+      ccNow: exact ? name(exact) : `${LANG_NAME[want] || want}(${name(base)}から自動翻訳)`,
+    });
+  };
+  pick();
+}
+export function setCaptions(lang) {
+  setPref('cc', lang || '');
+  if (lang) setPref('ccLast', lang);
+  setPs({ ccNow: '' });
+  applyCaptions();
+  toast(lang ? `字幕: ${LANG_NAME[lang] || lang}` : '字幕: オフ', 1300);
+}
+export function toggleCaptions() {
+  setCaptions(ccPref() ? '' : appState().prefs.ccLast || 'ja');
+}
+export function setCaptionSize(n) {
+  setPref('ccSize', n);
+  try { player?.setOption('captions', 'fontSize', n); } catch (_) { /* 何もしない */ }
+}
+
 // どこから始めるか: 途中まで見ていたらそこから(2秒だけ手前)
 export function resumePoint(id) {
   const p = appState().progress[id];
@@ -195,8 +254,8 @@ function create() {
         fs: 0,
         disablekb: 1,
         iv_load_policy: 3,
-        cc_load_policy: 0,
-        cc_lang_pref: 'ja',
+        cc_load_policy: ccPref() ? 1 : 0,
+        cc_lang_pref: ccPref() || 'ja',
         hl: 'ja',
         start: Math.floor(w.start || 0),
         origin: location.origin,
@@ -206,7 +265,7 @@ function create() {
         onReady: () => {
           refitSoon();
           setPs({ ready: true });
-          noCaptions();
+          applyCaptions();
           try { player.setPlaybackRate(appState().prefs.rate || 1); } catch (_) { /* 速さを変えられない動画 */ }
           const w2 = want;
           want = null;
@@ -222,7 +281,7 @@ function create() {
         },
         onStateChange: (e) => onState(e.data),
         onError: (e) => onError(e.data),
-        onApiChange: () => noCaptions(),
+        onApiChange: () => { if (!ccPref()) noCaptions(); },
         onPlaybackRateChange: (e) => setPs({ rate: e.data }),
       },
     });
@@ -270,7 +329,8 @@ function onState(st) {
     patch.error = '';
     if (captionsOffFor !== ps.id) {
       captionsOffFor = ps.id;
-      noCaptions();
+      setPs({ ccTracks: null });
+      applyCaptions();
       try { player.setPlaybackRate(appState().prefs.rate || 1); } catch (_) { /* 同上 */ }
     }
     try {
@@ -537,6 +597,12 @@ export function toggleMute() {
   } catch (_) { /* 何もしない */ }
 }
 
+// 止めて、いまの位置を記録する(ほかのブラウザへ移る前に)
+export function togglePlayOff() {
+  try { player?.pauseVideo(); } catch (_) { /* 何もしない */ }
+  setPs({ userPaused: true });
+  saveNow(true);
+}
 export function togglePlay() {
   if (!player) return;
   if (ps.upNext) clearNext();
@@ -1029,6 +1095,7 @@ addEventListener('keydown', (e) => {
   else if (k === '>' ) setRate(Math.min(2, (ps.rate || 1) + 0.25));
   else if (k === '<') setRate(Math.max(0.5, (ps.rate || 1) - 0.25));
   else if (k === 'm') toggleMute();
+  else if (k === 'c') toggleCaptions();
   else if ((k === 'N' || k === 'n') && ps.mode !== 'short') { if (nextCandidate()) playNext(); }
   else if ((k === 'P' || k === 'p') && ps.mode !== 'short') { if (hasPrev()) playPrev(); }
   else if (/^[0-9]$/.test(k) && ps.dur && !ps.live) seekTo((ps.dur * Number(k)) / 10);
@@ -1090,7 +1157,18 @@ function PlayerSheet() {
   const rev = usePlayer((p) => p.rotRev);
   const repeat = useSyncExternalStore(subscribeApp, () => appState().prefs.repeat || 'off');
   const chapIdx = usePlayer((p) => p.chapIdx);
+  const cc = useSyncExternalStore(subscribeApp, () => appState().prefs.cc || '');
+  const ccSize = useSyncExternalStore(subscribeApp, () => Number(appState().prefs.ccSize) || 0);
+  const ccNow = usePlayer((p) => p.ccNow);
+  const ccTracks = usePlayer((p) => p.ccTracks);
   if (!page) return null;
+  // 字幕の候補: オフ・日本語・英語 + この動画にある字幕(同じ言語は1つ)
+  const ccChoices = [['', 'オフ'], ['ja', '日本語'], ['en', '英語']];
+  for (const t of ccTracks || []) {
+    if (!t.code || ccChoices.some(([c]) => c === t.code)) continue;
+    ccChoices.push([t.code, t.name + (t.auto ? '(自動生成)' : '')]);
+  }
+  if (cc && !ccChoices.some(([c]) => c === cc)) ccChoices.push([cc, LANG_NAME[cc] || cc]);
   const done = () => setPage(null);
   return html`<div class=${clsx('sheet-bg pl-sheet', fs && fsRotated() && 'rot', rev && 'rev')} onClick=${done}>
     <div class="sheet" onClick=${(e) => e.stopPropagation()}>
@@ -1101,7 +1179,7 @@ function PlayerSheet() {
         <button class="sheet-i" onClick=${() => { const n = { off: 'all', all: 'one', one: 'off' }[repeat] || 'all'; setPref('repeat', n); }}><${Icon} d=${repeat === 'one' ? IC.repeatOne : IC.repeat} /><span>リピート</span><span class="sp"></span><span class="sheet-v">${{ off: 'オフ', all: 'キュー全体', one: 'この動画' }[repeat] || 'オフ'}</span></button>
         <button class="sheet-i" onClick=${() => setPage('sleep')}><${Icon} d=${IC.moon} /><span>おやすみタイマー</span><span class="sp"></span><span class="sheet-v">${sleepLeft ? `あと${sleepLeft}分` : sleepEnd ? '動画の終わりまで' : 'オフ'}</span></button>
         <button class="sheet-i" onClick=${() => { restart(); done(); }}><${Icon} d=${IC.restart} /><span>最初から再生</span></button>
-        <div class="sheet-i dim"><${Icon} d=${IC.cc} /><span>字幕</span><span class="sp"></span><span class="sheet-v">オフ(いつも)</span></div>
+        <button class="sheet-i" onClick=${() => setPage('cc')}><${Icon} d=${IC.cc} /><span>字幕</span><span class="sp"></span><span class="sheet-v">${cc ? ccNow || LANG_NAME[cc] || cc : 'オフ'}</span></button>
         <button class="sheet-i" onClick=${() => { setPass(true); done(); }}><${Icon} d=${IC.hand} /><span>YouTube の画面を直接さわる<small>広告の「スキップ」を押すときなど</small></span></button>
         <a class="sheet-i" href=${watchUrl(id, time)} target="_blank" rel="noopener" onClick=${() => { try { player?.pauseVideo(); } catch (_) {} done(); }}><${Icon} d=${IC.open} /><span>YouTube で開く(いまの位置から)</span></a>
       `}
@@ -1109,6 +1187,15 @@ function PlayerSheet() {
         <div class="sheet-head"><button class="ib sm" onClick=${done} aria-label="閉じる"><${Icon} d=${IC.close} /></button><b>チャプター</b></div>
         ${chaptersOf(id).map((c, k) => html`<button key=${k} class=${clsx('sheet-i rate', k === chapIdx && 'sel')} onClick=${() => { seekTo(c.sec); done(); }}>
           <span class="chk">${k === chapIdx ? '✓' : ''}</span><span class="chap-t">${fmtTime(c.sec)}</span><span>${c.title}</span></button>`)}
+      `}
+      ${page === 'cc' && html`
+        <div class="sheet-head"><button class="ib sm" onClick=${() => setPage('main')} aria-label="戻る"><${Icon} d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z" /></button><b>字幕</b></div>
+        ${ccChoices.map(([code, label]) => html`<button key=${code || 'off'} class=${clsx('sheet-i rate', code === cc && 'sel')} onClick=${() => { setCaptions(code); done(); }}>
+          <span class="chk">${code === cc ? '✓' : ''}</span><span>${label}</span></button>`)}
+        <div class="sheet-i chips-in"><span>大きさ</span>
+          ${[[-1, '小'], [0, '標準'], [1, '大'], [2, '特大']].map(([n, label]) => html`<button key=${n} class=${clsx('chip', n === ccSize && 'on')} onClick=${() => setCaptionSize(n)}>${label}</button>`)}
+        </div>
+        <div class="sheet-i dim"><span>${cc && ccNow ? `いま: ${ccNow}。` : ''}選んだ言語の字幕が無い動画は、ほかの字幕から自動翻訳して出します。選んだ字幕は次の動画でも続きます。</span></div>
       `}
       ${page === 'sleep' && html`
         <div class="sheet-head"><button class="ib sm" onClick=${() => setPage('main')} aria-label="戻る"><${Icon} d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z" /></button><b>おやすみタイマー</b></div>
@@ -1196,6 +1283,7 @@ function Controls() {
   const sleepWarn = usePlayer((p) => p.sleepWarn);
   const rotRev = usePlayer((p) => p.rotRev);
   const autoNext = useSyncExternalStore(subscribeApp, () => appState().prefs.autoNext);
+  const ccOn = useSyncExternalStore(subscribeApp, () => !!appState().prefs.cc);
   const [show, setShow] = useState(true);
   const [armed, setArmed] = useState(true); // 出した直後の一瞬はボタンを押せなくする(ダブルタップの2回目がボタンに当たらないように)
   const [drag, setDrag] = useState(null);
@@ -1415,7 +1503,8 @@ function Controls() {
       <button class=${clsx('pc-auto', autoNext && 'on')} aria-label="自動再生" onClick=${() => { setPref('autoNext', !autoNext); poke(); toast(autoNext ? '自動再生はオフです' : '自動再生はオンです', 1500); }}>
         <i><${Icon} d=${autoNext ? IC.play : IC.pause} size=${12} /></i>
       </button>
-      <button class="pc-ib" aria-label="字幕(いつもオフ)" onClick=${() => toast('字幕はいつも出さない設定です', 1500)}><${Icon} d=${IC.cc} size=${22} /></button>
+      <button class=${clsx('pc-ib pc-cc', ccOn && 'on')} aria-label=${ccOn ? '字幕をオフにする' : '字幕をオンにする'} title="字幕(c キー)・長押しで言語" onClick=${() => { toggleCaptions(); poke(); }}
+        onContextMenu=${(e) => { e.preventDefault(); settingsOpen?.('cc'); }}><${Icon} d=${IC.cc} size=${22} /></button>
       <button class="pc-ib" aria-label="設定" onClick=${() => { settingsOpen?.('main'); }}><${Icon} d=${IC.gear} size=${22} /></button>
     </div>
     <div class="pc-mid">

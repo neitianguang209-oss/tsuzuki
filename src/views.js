@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { html, thumb, watchUrl, fmtTime, fmtViews, ago, fmtDay, morningWindow, clsx, splitDesc, lsGetJson, lsSetJson, goBack } from './util.js';
 import {
   useStore, getState, setState, toast, setPref, load, refreshFeed, toggleLater, hideVideo, deleteHistory,
-  subscribeChannel, subscribeByUrl, unsubscribeChannel, exportData, videoInfo, videoDetail, rememberDetail, rememberHits, chById,
+  subscribeChannel, subscribeByUrl, unsubscribeChannel, exportData, flushProgress, videoInfo, videoDetail, rememberDetail, rememberHits, chById,
 } from './store.js';
 import { fn, setKey, getKey } from './api.js';
 import * as P from './player.js';
@@ -1415,6 +1415,7 @@ export function Watch({ id }) {
           <button class="pill" onClick=${share}><${Icon} d=${I.share} size=${20} />共有</button>
           <button class="pill" onClick=${() => setPanel('queue')}><${Icon} d=${P.IC.queue} size=${20} />キュー${upcoming > 0 ? ` ${upcoming}` : ''}</button>
           <button class="pill" onClick=${() => P.restart()}><${Icon} d=${I.restart} size=${20} />最初から</button>
+          <${BravePill} id=${id} />
           <a class="pill" href=${watchUrl(id, P.getPs().time)} target="_blank" rel="noopener"><${Icon} d=${I.open} size=${20} />YouTube で開く</a>
         </div>
         <${UpNextStrip} id=${id} onOpen=${() => setPanel('queue')} />
@@ -1457,6 +1458,17 @@ export function Watch({ id }) {
       ${com.cont && !com.busy && html`<${Sentinel} onSee=${com.loadMore} k=${com.items.length} />`}
     </${Panel}>`}
   </div>`;
+}
+
+// iPhone で Brave 以外で開いているとき: いまの動画を Brave の「つづきから」で開き直す(止めた位置はクラウドで引き継ぐ)
+function BravePill({ id }) {
+  if (!P.IOS || navigator.brave) return null;
+  const go = () => {
+    P.togglePlayOff();
+    flushProgress();
+    location.href = 'brave://open-url?url=' + encodeURIComponent('https://neitianguang209-oss.github.io/tsuzuki/?open=https://youtu.be/' + id);
+  };
+  return html`<button class="pill" onClick=${go}><${Icon} d=${I.open} size=${20} />Brave で開く</button>`;
 }
 
 // ------------------------------------------------------------------ マイページ
@@ -1527,7 +1539,12 @@ export function Settings() {
           ${[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((r) => html`<option key=${r} value=${r}>${r === 1 ? '標準' : r + 'x'}</option>`)}
         </select>
       </label>
-      <div class="li dim"><span>字幕はいつも出さない設定です</span></div>
+      <label class="li"><span>字幕</span><span class="sp"></span>
+        <select value=${prefs.cc || ''} onChange=${(e) => P.setCaptions(e.target.value)}>
+          ${[['', 'オフ'], ['ja', '日本語'], ['en', '英語'], ['ko', '韓国語'], ['zh-Hans', '中国語(簡体)']].map(([c, l]) => html`<option key=${c} value=${c}>${l}</option>`)}
+        </select>
+      </label>
+      <div class="li dim"><span>再生中は、動画の上の CC ボタンでオン・オフ、⚙ →「字幕」で言語と大きさを変えられます(パソコンは c キー)。</span></div>
     </div>
     <h2 class="sec-h">ホーム</h2>
     <div class="list-box">
@@ -1550,7 +1567,7 @@ export function Settings() {
     </div>
     <div class="about">
       <p>つづきから v${window.TZ_VERSION || ''}</p>
-      <p>動画は YouTube 公式の埋め込みプレーヤーで流しています。字幕はいつも出さず、途中で止めた位置は自動で覚えて、次に開くとそこから再開します(スマホとパソコンで共有)。</p>
+      <p>動画は YouTube 公式の埋め込みプレーヤーで流しています。字幕は CC ボタンで切りかえられ(ふだんはオフ)、途中で止めた位置は自動で覚えて、次に開くとそこから再開します(スマホとパソコンで共有)。</p>
       <p>広告を消す仕組みは入れていません(YouTube の決まりで禁止のため)。広告をふせぎたいときは、広告ブロックつきのブラウザ(Brave など)でこのページを開いてください。</p>
     </div>
   </div>`;
@@ -1785,7 +1802,7 @@ export function BringPage() {
     copyText(APP_URL + '#k=' + encodeURIComponent(k), 'コピーしました。Brave などのアドレス欄に貼って開くと、合言葉を打たずに使えます');
   };
   return html`<div class="page bring">
-    <p class="bring-lead">Chrome・Brave・YouTube アプリで見つけた動画を、このアプリで「続きから・字幕なし」で見るための入り口です。いちばん楽なものを1つ用意すれば十分です。</p>
+    <p class="bring-lead">Chrome・Brave・YouTube アプリで見つけた動画を、このアプリで「続きから」見るための入り口です。いちばん楽なものを1つ用意すれば十分です。</p>
 
     <section class="bring-card">
       <h2><span class="bring-n">1</span>コピーして、右上の <${Icon} d=${I.paste} size=${18} /> を押す(準備いらず)</h2>

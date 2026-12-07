@@ -7,7 +7,7 @@ import { PlayerShell, setMode, getPs, close as closePlayer, STANDALONE } from '.
 import { TopBar, BottomNav, Home, Subs, Channels, AddChannel, ChannelPage, Search, Watch, Me, Settings, HistoryPage, LaterPage, KeyGate, Sheet, ShortsPage, PlaylistPage, BringPage, LinkSheet, openLink } from './views.js';
 import { parseYouTube } from './link.js';
 
-window.TZ_VERSION = '1.7.0';
+window.TZ_VERSION = '1.8.0';
 takeKeyFromUrl();
 
 // ------------------------------------------------------------------ よそから届いたリンク
