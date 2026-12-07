@@ -51,6 +51,12 @@ export function rpc(action, args = {}) {
   return post(`${SB_URL}/rest/v1/rpc/tsuzuki_api`, { p_key: getKey(), p_action: action, p_args: args });
 }
 
+// ブラウザから「送った」動画の受け取り箱(Edge Function tsuzuki-send)。take=取り出す / token=送る用の鍵 / put=入れる
+export const SEND_URL = `${SB_URL}/functions/v1/tsuzuki-send`;
+export function inbox(action, args = {}, ms = 12000) {
+  return post(SEND_URL, { action, ...args }, { 'x-tz-key': getKey() }, ms);
+}
+
 // YouTube の公開情報(検索・関連動画・チャンネル・新着の取り込み)は Edge Function tsuzuki
 export function fn(action, args = {}, ms) {
   return post(`${SB_URL}/functions/v1/tsuzuki`, { action, ...args }, { 'x-tz-key': getKey() }, ms);

@@ -3,6 +3,7 @@
   "short_name": "つづきから",
   "description": "登録チャンネルの新着を見て、止めたところから続きを再生する自分用の動画アプリ",
   "lang": "ja",
+  "id": "./",
   "start_url": ".",
   "scope": ".",
   "display": "standalone",

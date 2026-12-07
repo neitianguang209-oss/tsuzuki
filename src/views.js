@@ -4,7 +4,7 @@ import {
   useStore, getState, setState, toast, setPref, load, refreshFeed, toggleLater, hideVideo, deleteHistory,
   subscribeChannel, subscribeByUrl, unsubscribeChannel, exportData, flushProgress, videoInfo, videoDetail, rememberDetail, rememberHits, chById,
 } from './store.js';
-import { fn, setKey, getKey } from './api.js';
+import { fn, setKey, getKey, inbox, SEND_URL } from './api.js';
 import * as P from './player.js';
 import { useAffinity, useRankBasis, rankFeed, rankChannels, useDiscover, clearRankCache, dropRankCache } from './reco.js';
 import { parseYouTube, looksLikeLink } from './link.js';
@@ -1415,6 +1415,7 @@ export function Watch({ id }) {
           <button class="pill" onClick=${share}><${Icon} d=${I.share} size=${20} />共有</button>
           <button class="pill" onClick=${() => setPanel('queue')}><${Icon} d=${P.IC.queue} size=${20} />キュー${upcoming > 0 ? ` ${upcoming}` : ''}</button>
           <button class="pill" onClick=${() => P.restart()}><${Icon} d=${I.restart} size=${20} />最初から</button>
+          <${SendPill} id=${id} />
           <${BravePill} id=${id} />
           <a class="pill" href=${watchUrl(id, P.getPs().time)} target="_blank" rel="noopener"><${Icon} d=${I.open} size=${20} />YouTube で開く</a>
         </div>
@@ -1458,6 +1459,23 @@ export function Watch({ id }) {
       ${com.cont && !com.busy && html`<${Sentinel} onSee=${com.loadMore} k=${com.items.length} />`}
     </${Panel}>`}
   </div>`;
+}
+
+// iPhone のブラウザのタブ(Safari・Chrome・Brave)で見ているとき: いまの動画を、ホーム画面の「つづきから」(上下のバーなし)へ送る
+function SendPill({ id }) {
+  if (!P.IOS || P.STANDALONE) return null;
+  const go = async () => {
+    const t = Math.floor(P.getPs().time || 0);
+    P.togglePlayOff();
+    flushProgress();
+    try {
+      await inbox('put', { url: `https://youtu.be/${id}${t > 5 ? '?t=' + t : ''}` });
+      toast('送りました。ホーム画面の「つづきから」を開くと、バーなしの全画面で続きが流れます', 5000);
+    } catch (e) {
+      toast(e.message || '送れませんでした');
+    }
+  };
+  return html`<button class="pill" onClick=${go}><${Icon} d=${I.open} size=${20} />アプリで見る(バーなし)</button>`;
 }
 
 // iPhone で Brave 以外で開いているとき: いまの動画を Brave の「つづきから」で開き直す(止めた位置はクラウドで引き継ぐ)
@@ -1779,7 +1797,19 @@ function copyText(text, msg) {
 // YouTube のページで押すと、見ていた位置ごと「つづきから」へ移るブックマーク(YouTube の動画は止めてから移る)
 export const BOOKMARKLET = "javascript:(()=>{try{var v=document.querySelector('video');var t=v&&!isNaN(v.currentTime)?Math.floor(v.currentTime):0;if(v)v.pause();var u=location.href.replace(/([?&])t=[^&]*/,'$1');location.href='" + APP_URL + "?open='+encodeURIComponent(u+(t>5?(u.indexOf('?')<0?'?':'&')+'t='+t:''))}catch(e){location.href='" + APP_URL + "?open='+encodeURIComponent(location.href)}})()";
 
+// 送る用のブックマーク: YouTube のページで押すと、見ていた位置ごとホーム画面の「つづきから」の受け取り箱へ送る
+function sendBookmarklet(tok) {
+  const s = SEND_URL + '?s=' + tok + '&u=';
+  return "javascript:(()=>{var v=document.querySelector('video');var t=v&&!isNaN(v.currentTime)?Math.floor(v.currentTime):0;if(v)v.pause();var u=location.href.replace(/([?&])t=[^&]*/,'$1');if(t>5)u+=(u.indexOf('?')<0?'?':'&')+'t='+t;var s='" + s + "'+encodeURIComponent(u);fetch(s,{mode:'no-cors'}).then(function(){alert('つづきからへ送りました。ホーム画面のつづきからを開いてください')},function(){location.href=s})})()";
+}
+
 export function BringPage() {
+  const [tok, setTok] = useState('');
+  useEffect(() => {
+    inbox('token').then((d) => setTok((d && d.token) || '')).catch(() => {});
+  }, []);
+  const sendUrl = tok ? SEND_URL + '?s=' + tok + '&u=' : '';
+  const needTok = (f) => () => (tok ? f() : toast('読み込み中です。少し待ってからもう一度押してください'));
   const [brave, setBrave] = useState(false);
   useEffect(() => {
     try { navigator.brave?.isBrave?.().then((b) => setBrave(!!b)).catch(() => {}); } catch (_) { /* 何もしない */ }
@@ -1796,6 +1826,39 @@ export function BringPage() {
   };
   return html`<div class="page bring">
     <p class="bring-lead">Chrome・Brave・YouTube アプリで見つけた動画を、このアプリで「続きから」見るための入り口です。いちばん楽なものを1つ用意すれば十分です。</p>
+
+    <section class="bring-card best">
+      <h2><span class="bring-n">★</span>上と下のバーなしで見る(iPhone・いちばんおすすめ)</h2>
+      <p>Brave や Chrome で見つけた動画を「共有 → つづきへ送る」で送り、ホーム画面の「つづきから」アイコンを開くと、<b>バーのない全画面</b>でその動画が続きから流れます。</p>
+      <h3>① ホーム画面にアイコンを置く(1回だけ)</h3>
+      ${P.STANDALONE
+        ? html`<p class="ok-line"><${Icon} d=${I.check} size=${18} />いま、ホーム画面のアイコンから開いています。この手順は済んでいます。</p>`
+        : html`<ol>
+            <li>このページを Safari(Chrome・Brave でも可)で開く</li>
+            <li>共有ボタン(□に↑)→「ホーム画面に追加」→ 右上の「追加」</li>
+            <li>できたアイコンから開き、合言葉を1回入れる(ホーム画面のアイコンは、ブラウザとは保存場所が別のため)</li>
+          </ol>`}
+      <h3>② 共有メニューに「つづきへ送る」を作る(1回だけ)</h3>
+      <ol>
+        <li>iPhone の「ショートカット」アプリ → 右上の <b>＋</b></li>
+        <li>下の検索で「<b>URLの内容を取得</b>」を追加</li>
+        <li>下のボタンでコピーした「送る用のアドレス」を、URL のところに貼る</li>
+        <li>貼った文字のすぐ後ろをタップ → キーボードの上の「<b>ショートカットの入力</b>」を選ぶ(<b>…&u=ショートカットの入力</b> の形にする)</li>
+        <li>(あれば便利)「通知を表示」を追加して、中身を「URLの内容」にする →「送りました」と出ます</li>
+        <li>上の名前を「つづきへ送る」に。右上の ⓘ →「<b>共有シートに表示</b>」をオン</li>
+      </ol>
+      <div class="row wrap">
+        <button class="btn sm" onClick=${needTok(() => copyText(sendUrl, 'コピーしました。「URLの内容を取得」に貼ってください'))}>送る用のアドレスをコピー</button>
+      </div>
+      <h3>③ 使うとき</h3>
+      <p>Brave・Chrome・YouTube アプリで動画の「共有」→「つづきへ送る」→ ホーム画面の「つづきから」を開く。止めた位置から流れます。2本以上送ったら、最初の1本が流れて残りはキューに入ります。</p>
+      <p class="note">ブラウザのタブで見ている途中なら、動画の下の「アプリで見る(バーなし)」でも送れます。送る用のアドレスは「入れる」ことしかできない鍵です(見たものは読めません)。人に渡さないでください。</p>
+      <h3>パソコン・iPhone のブラウザで使う「送る」ブックマーク</h3>
+      <p>YouTube のページで押すと、見ていた位置ごと送ります。登録のしかたは下の3と同じです(中身だけこちらに)。</p>
+      <div class="row wrap">
+        <button class="btn sm ghost" onClick=${needTok(() => copyText(sendBookmarklet(tok), 'コピーしました。ブックマークの URL に貼ってください'))}>送るブックマークの中身をコピー</button>
+      </div>
+    </section>
 
     <section class="bring-card">
       <h2><span class="bring-n">1</span>コピーして、右上の <${Icon} d=${I.paste} size=${18} /> を押す(準備いらず)</h2>

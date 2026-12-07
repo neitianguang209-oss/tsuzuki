@@ -1,13 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { html, noteRoute, setThemeBlack, goBack, leaveWatch, nav } from './util.js';
-import { takeKeyFromUrl } from './api.js';
-import { useStore, load, getState, setState, refreshFeed } from './store.js';
-import { PlayerShell, setMode, getPs, close as closePlayer, STANDALONE } from './player.js';
+import { takeKeyFromUrl, inbox } from './api.js';
+import { useStore, load, getState, setState, refreshFeed, toast } from './store.js';
+import { PlayerShell, setMode, getPs, close as closePlayer, STANDALONE, queueAdd } from './player.js';
 import { TopBar, BottomNav, Home, Subs, Channels, AddChannel, ChannelPage, Search, Watch, Me, Settings, HistoryPage, LaterPage, KeyGate, Sheet, ShortsPage, PlaylistPage, BringPage, LinkSheet, openLink } from './views.js';
 import { parseYouTube } from './link.js';
 
-window.TZ_VERSION = '1.8.0';
+window.TZ_VERSION = '1.9.0';
 takeKeyFromUrl();
 
 // ------------------------------------------------------------------ よそから届いたリンク
@@ -287,6 +287,7 @@ function App() {
     if (needKey) return;
     const raw = popIncoming();
     if (raw) openLink(raw);
+    else takeInbox();
   }, [needKey]);
   return html`<div class="app">
     ${!needKey && html`<${TopBar} route=${{ ...route, title }} />`}
@@ -333,10 +334,46 @@ addEventListener('keydown', (e) => {
 
 createRoot(document.getElementById('root')).render(html`<${App} />`);
 
+// ------------------------------------------------------------------ ブラウザから「送った」動画を受け取る(ホーム画面のアイコンで開いているときだけ)
+// Brave・Chrome・YouTube アプリの「共有 → つづきへ送る」で受け取り箱へ入った動画を、開いた(前に出た)ときに取り出して流す。
+// 2本以上なら、最初の1本を流して残りはキューへ。ブラウザのタブでは取り出さない(ホーム画面のほうの分を横取りしないように)
+let takingInbox = false;
+let lastTake = 0;
+async function takeInbox() {
+  if (!STANDALONE || getState().needKey || takingInbox || navigator.onLine === false) return;
+  if (Date.now() - lastTake < 4000) return;
+  takingInbox = true;
+  lastTake = Date.now();
+  try {
+    const d = await inbox('take');
+    const items = (d && d.items) || [];
+    if (!items.length) return;
+    const [first, ...rest] = items;
+    const ok = await openLink(first.url, { quiet: true });
+    if (ok) toast('送られた動画を開きます', 1800);
+    const ids = rest.map((r) => parseYouTube(r.url)).filter((r) => r && (r.kind === 'video' || r.kind === 'short')).map((r) => r.id);
+    if (ids.length) {
+      setTimeout(() => {
+        ids.forEach((id) => queueAdd(id));
+        toast(`送られた残りの ${ids.length} 本をキューに入れました`);
+      }, 1500);
+    }
+  } catch (_) {
+    // 電波がないなど: 箱に残っているので、次に開いたときに取り出す
+    lastTake = 0;
+  } finally {
+    takingInbox = false;
+  }
+}
+window.addEventListener('focus', () => setTimeout(takeInbox, 300));
+window.addEventListener('pageshow', () => setTimeout(takeInbox, 300));
+window.addEventListener('online', () => setTimeout(takeInbox, 500));
+
 load();
 // しばらく閉じていたら、開き直したときに読み込み直す
 let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') setTimeout(takeInbox, 300);
   if (document.visibilityState === 'hidden') hiddenAt = Date.now();
   else if (hiddenAt && Date.now() - hiddenAt > 10 * 60e3) {
     // 読み込み直している間に動画を開くと、ほかの端末で見た位置より古い位置から流してしまうので、その間だけ待ってもらう
